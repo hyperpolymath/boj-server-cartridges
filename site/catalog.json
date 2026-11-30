@@ -1,6 +1,6 @@
 {
   "schema": "boj-site-catalog/v1",
-  "generated": "2026-09-07",
+  "generated": "2026-11-30",
   "registry": "https://github.com/hyperpolymath/boj-server-cartridges",
   "cartridges": [
     {
@@ -1863,8 +1863,8 @@
     },
     {
       "name": "proof-mcp",
-      "version": "0.1.0",
-      "description": "Proof verification lifecycle manager. Manages sessions across Lean, Coq, Agda, Isabelle, Idris2, Z3, CVC5. State machine: idle -> loading -> verifying -> verified/failed.",
+      "version": "0.2.0",
+      "description": "Checks bounded text LPR witnesses for DIMACS CNF with CakeML cake_lpr. Session-oriented prover operations are placeholders.",
       "tier": "Ayo",
       "domain": "Formal Verification",
       "category": "domain",
@@ -1873,7 +1873,7 @@
         "REST"
       ],
       "auth": "none",
-      "toolCount": 8,
+      "toolCount": 9,
       "available": false,
       "group": "domains",
       "bucket": "formal-verification",

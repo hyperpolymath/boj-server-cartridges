@@ -54,13 +54,14 @@ jobs:
         run: |
           set -uo pipefail
           run=true
+          proof_paths='^cartridges/.*/abi/|^cartridges/domains/formal-verification/proof-mcp/tests/|^\.github/workflows/proofs\.yml$|^tools/foundry/proof/|^scripts/check-trusted-base\.sh$|^scripts/typecheck-proofs\.sh$|^\.tool-versions$'
           if [ "$EVENT" = pull_request ]; then
             git fetch --no-tags --depth=200 origin "$BASE" 2>/dev/null \
               && changed=$(git diff --name-only "origin/${BASE}...HEAD" 2>/dev/null) \
-              && { printf '%s\n' "$changed" | grep -qE '^cartridges/.*/abi/|^tools/foundry/proof/|^scripts/check-trusted-base\.sh$|^scripts/typecheck-proofs\.sh$|^\.tool-versions$' && run=true || run=false; }
+              && { grep -qE "$proof_paths" <<< "$changed" && run=true || run=false; }
           elif [ "$EVENT" = push ] && [ -n "$BEFORE" ] && [ "$BEFORE" != 0000000000000000000000000000000000000000 ]; then
             changed=$(git diff --name-only "${BEFORE}...${GITHUB_SHA}" 2>/dev/null) \
-              && { printf '%s\n' "$changed" | grep -qE '^cartridges/.*/abi/|^tools/foundry/proof/|^scripts/check-trusted-base\.sh$|^scripts/typecheck-proofs\.sh$|^\.tool-versions$' && run=true || run=false; }
+              && { grep -qE "$proof_paths" <<< "$changed" && run=true || run=false; }
           fi
           printf 'run=%s\n' "$run" >> "$GITHUB_OUTPUT"
           echo "relevant=$run; changed files:"; printf '%s\n' "${changed:-<none computed>}"
@@ -123,3 +124,14 @@ jobs:
 
       - name: Type-check all proofs (cartridge ABIs + Foundry)
         run: bash scripts/typecheck-proofs.sh
+
+      - name: Evaluate the proof-mcp observation model
+        run: |
+          set -euo pipefail
+          cart="$GITHUB_WORKSPACE/cartridges/domains/formal-verification/proof-mcp"
+          work=$(mktemp -d)
+          cp -R "$cart/abi/ProofMcp" "$cart/tests/Main.idr" "$work/"
+          cd "$work"
+          idris2 -o lpr-verdicts Main.idr
+          build/exec/lpr-verdicts | tee model-verdicts.tsv
+          diff -u "$cart/tests/verdicts.tsv" model-verdicts.tsv

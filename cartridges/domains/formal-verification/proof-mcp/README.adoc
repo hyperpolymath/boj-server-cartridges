@@ -9,13 +9,65 @@ Jonathan D.A. Jewell <j.d.a.jewell@open.ac.uk>
 
 == Overview
 
-Proof verification lifecycle manager. Manages sessions across Lean, Coq, Agda, Isabelle, Idris2, Z3, CVC5. State machine: idle -> loading -> verifying -> verified/failed.
+The stateless +proof_check_lpr+ operation checks an inline DIMACS formula and
+text LPR certificate with CakeML's external checker. The existing public
+session operations return placeholders.
 
-== Tools (8)
+== Check a witness
+
+On x86-64 Linux, provision the checker once as the host operator. The
+https://github.com/stuff-of-awe/awesome-proof-checking[Stuff of Awe guide]
+links this https://github.com/tanyongkiam/cake_lpr/tree/033aad53d1733bd4b8ca41cf6f1b5fb5d84f8de2[upstream checker revision].
+Its verified assembly is linked with the upstream runtime during installation.
+
+[source,bash]
+----
+git clone https://github.com/tanyongkiam/cake_lpr.git
+git -C cake_lpr checkout --detach 033aad53d1733bd4b8ca41cf6f1b5fb5d84f8de2
+(cd cake_lpr && sha256sum -c cake_lpr.sha256 && make)
+sudo install -D -m 0755 cake_lpr/cake_lpr /usr/local/libexec/boj/cake_lpr
+----
+
+With this cartridge built and loaded in BoJ, replay the upstream example.
+Both requests use the same formula. The second removes its final proof step.
+
+[source,bash]
+----
+check() {
+  jq -n --rawfile cnf cake_lpr/example.cnf --rawfile witness "$1" \
+    '{tool:"proof_check_lpr",arguments:{cnf:$cnf,witness:$witness}}' |
+    curl --fail-with-body -sS -H 'Content-Type: application/json' --data-binary @- \
+      http://127.0.0.1:7700/cartridge/proof-mcp/invoke
+}
+check cake_lpr/example.lpr
+sed '$d' cake_lpr/example.lpr > altered.lpr
+check altered.lpr
+----
+
+The expected verdicts are +"verified"+ and +"rejected"+. Each input is ASCII
+text of up to 4096 bytes. A null verdict carries an error. An unavailable
+executable gives +host_error+, a failed checker gives +checker_error+, and
+an invalid request gives +invalid_input+. The Zig listener accepts the same arguments at
++POST /tools/proof_check_lpr+ on loopback port 9121. MCP clients can invoke
++boj_cartridge_invoke+ with +name="proof-mcp"+ and the BoJ request as +params+.
+
+The wrapper requires a normal exit and the exact upstream UNSAT success line
+on stdout with empty stderr. It gives each child private files, an empty
+environment, fixed arguments and bounded resources. The Linux host uses
+process descriptors (Linux 5.3+) to enforce the checker deadline through exit.
+The Idris2 contract covers
+the observation-to-verdict mapping. CI evaluates all five model cases and
+compares them and the corresponding public wire responses to the same table.
+The wrapper, host runtime, installed executable and
+operating system are trusted at the execution boundary.
+
+== Tools (9)
 
 [cols="2,4"]
 |===
 | Tool | Description
+
+| +proof_check_lpr+ | Check an inline DIMACS CNF and LPR certificate.
 
 | `proof_init_session` | Initialise a proof session for a backend. Returns a slot index.
 | `proof_load_obligation` | Load a proof obligation into an active session slot.

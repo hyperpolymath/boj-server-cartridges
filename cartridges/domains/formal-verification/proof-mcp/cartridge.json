@@ -3,8 +3,8 @@
   "spdx": "MPL-2.0",
   "copyright": "Copyright (c) 2026 Jonathan D.A. Jewell (hyperpolymath)",
   "name": "proof-mcp",
-  "version": "0.1.0",
-  "description": "Proof verification lifecycle manager. Manages sessions across Lean, Coq, Agda, Isabelle, Idris2, Z3, CVC5. State machine: idle -> loading -> verifying -> verified/failed.",
+  "version": "0.2.0",
+  "description": "Checks bounded text LPR witnesses for DIMACS CNF with CakeML cake_lpr. Session-oriented prover operations are placeholders.",
   "domain": "Formal Verification",
   "category": "domain",
   "tier": "Ayo",
@@ -22,6 +22,30 @@
     "content_type": "application/json"
   },
   "tools": [
+    {
+      "name": "proof_check_lpr",
+      "description": "Check an inline DIMACS formula and text LPR witness using the installed CakeML checker. Returns verified or rejected. Invalid input, host failures and checker failures return a null verdict with invalid_input, host_error or checker_error.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "cnf": {
+            "type": "string",
+            "maxLength": 4096,
+            "description": "ASCII DIMACS CNF, at most 4096 bytes."
+          },
+          "witness": {
+            "type": "string",
+            "maxLength": 4096,
+            "description": "ASCII LPR certificate, at most 4096 bytes."
+          }
+        },
+        "required": [
+          "cnf",
+          "witness"
+        ]
+      }
+    },
     {
       "name": "proof_init_session",
       "description": "Initialise a proof session for a backend. Returns a slot index.",

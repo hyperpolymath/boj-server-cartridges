@@ -33,7 +33,17 @@ fn statusJson(buf: []u8) []u8 {
 const Response = struct { status: u16, body: []u8 };
 
 fn dispatch(tool: []const u8, body: []const u8, resp: []u8) Response {
-    _ = body;
+    if (std.mem.eql(u8, tool, "proof_check_lpr")) {
+        const args = std.heap.smp_allocator.dupeZ(u8, body) catch
+            return .{ .status = 503, .body = errJson(resp, "Allocation failed") };
+        defer std.heap.smp_allocator.free(args);
+        if (std.mem.indexOfScalar(u8, body, 0) != null)
+            return .{ .status = 400, .body = errJson(resp, "Invalid JSON") };
+        var size = resp.len;
+        const rc = ffi.boj_cartridge_invoke("proof_check_lpr", args.ptr, resp.ptr, &size);
+        if (rc != 0) return .{ .status = 500, .body = errJson(resp, "Invocation failed") };
+        return .{ .status = 200, .body = resp[0..size] };
+    }
     if (std.mem.eql(u8, tool, "proof_init_session")) return .{ .status = 200, .body = okJson(resp, "proof_init_session forwarded") };
     if (std.mem.eql(u8, tool, "proof_load_obligation")) return .{ .status = 200, .body = okJson(resp, "proof_load_obligation forwarded") };
     if (std.mem.eql(u8, tool, "proof_verify")) return .{ .status = 200, .body = okJson(resp, "proof_verify forwarded") };
@@ -59,6 +69,7 @@ fn dispatchGrpc(path: []const u8, body: []const u8, resp: []u8) Response {
         return .{ .status = 404, .body = errJson(resp, "Not a recognized gRPC path") };
     const method = path[prefix.len..];
     const tool = blk: {
+        if (std.mem.eql(u8, method, "proof_check_lpr")) break :blk "proof_check_lpr";
         if (std.mem.eql(u8, method, "proof_init_session")) break :blk "proof_init_session";
         if (std.mem.eql(u8, method, "proof_load_obligation")) break :blk "proof_load_obligation";
         if (std.mem.eql(u8, method, "proof_verify")) break :blk "proof_verify";
@@ -100,25 +111,26 @@ const CONN_BUF_LEN: usize = 16 * 1024;
 const HDR_BUF_LEN: usize = 1024;
 
 fn handleConnection(io: std.Io, stream: std.Io.net.Stream, proto: AdapterProto) void {
-    defer stream.close(io);
-
     var in_buf: [CONN_BUF_LEN]u8 = undefined;
     var stream_reader = stream.reader(io, &in_buf);
-    stream_reader.interface.fillMore() catch return;
-    const req = stream_reader.interface.buffered();
-
-    var path: []const u8 = "/";
-    var body: []const u8 = "";
-    if (req.len > 4) {
-        const line_end = std.mem.indexOf(u8, req, "\r\n") orelse req.len;
-        const first_line = req[0..line_end];
-        const sp1 = std.mem.indexOfScalar(u8, first_line, ' ') orelse 0;
-        const rest_of = first_line[sp1 + 1 ..];
-        const sp2 = std.mem.indexOfScalar(u8, rest_of, ' ') orelse rest_of.len;
-        path = rest_of[0..sp2];
-        const body_sep = std.mem.indexOf(u8, req, "\r\n\r\n") orelse req.len;
-        body = req[@min(body_sep + 4, req.len)..];
+    var hdr_buf: [HDR_BUF_LEN]u8 = undefined;
+    var stream_writer = stream.writer(io, &hdr_buf);
+    var server = std.http.Server.init(&stream_reader.interface, &stream_writer.interface);
+    var request = server.receiveHead() catch return;
+    var path_storage: [1024]u8 = undefined;
+    const path = std.fmt.bufPrint(&path_storage, "{s}", .{request.head.target}) catch {
+        request.respond("URI too long", .{ .status = .uri_too_long, .keep_alive = false }) catch {};
+        return;
+    };
+    var body_buf: [MAX_CONN_BUF + 1]u8 = undefined;
+    var transfer_buf: [1024]u8 = undefined;
+    const reader = request.readerExpectContinue(&transfer_buf) catch return;
+    const n = reader.readSliceShort(&body_buf) catch return;
+    if (n > MAX_CONN_BUF) {
+        request.respond("Request too large", .{ .status = .payload_too_large, .keep_alive = false }) catch {};
+        return;
     }
+    const body = body_buf[0..n];
 
     var resp_buf: [CONN_BUF_LEN]u8 = undefined;
     const result = switch (proto) {
@@ -128,15 +140,23 @@ fn handleConnection(io: std.Io, stream: std.Io.net.Stream, proto: AdapterProto) 
     };
 
     const ct: []const u8 = if (proto == .grpc) "application/grpc+json" else "application/json";
-    var hdr_buf: [HDR_BUF_LEN]u8 = undefined;
-    var stream_writer = stream.writer(io, &hdr_buf);
-    const w = &stream_writer.interface;
-    w.print(
-        "HTTP/1.1 {d} OK\r\nContent-Type: {s}\r\nContent-Length: {d}\r\nConnection: close\r\n\r\n",
-        .{ result.status, ct, result.body.len },
-    ) catch return;
-    w.writeAll(result.body) catch return;
-    w.flush() catch return;
+    request.respond(result.body, .{
+        .status = @enumFromInt(result.status),
+        .extra_headers = &.{.{ .name = "content-type", .value = ct }},
+        .keep_alive = false,
+    }) catch return;
+}
+
+fn serveConnection(io: std.Io, stream: std.Io.net.Stream, proto: AdapterProto, slots: *std.Io.Semaphore) void {
+    defer slots.post(io);
+    defer stream.close(io);
+    const Event = union(enum) { response: void, deadline: std.Io.Cancelable!void };
+    var events: [2]Event = undefined;
+    var select = std.Io.Select(Event).init(io, &events);
+    defer select.cancelDiscard();
+    select.concurrent(.deadline, std.Io.sleep, .{ io, .fromSeconds(10), .awake }) catch return;
+    select.concurrent(.response, handleConnection, .{ io, stream, proto }) catch return;
+    _ = select.await() catch return;
 }
 
 // Loopback-only by construction: cartridge adapters are internal and sit
@@ -146,9 +166,20 @@ fn listenLoop(io: std.Io, port: u16, proto: AdapterProto) void {
     const addr: std.Io.net.IpAddress = .{ .ip4 = .{ .bytes = .{ 127, 0, 0, 1 }, .port = port } };
     var server = addr.listen(io, .{ .reuse_address = true }) catch return;
     defer server.deinit(io);
+    var slots: std.Io.Semaphore = .{ .permits = 4 };
+    var workers: std.Io.Group = .init;
+    defer workers.cancel(io);
     while (true) {
-        const stream = server.accept(io) catch continue;
-        handleConnection(io, stream, proto);
+        slots.wait(io) catch return;
+        const stream = server.accept(io) catch |err| {
+            slots.post(io);
+            if (err == error.Canceled) return;
+            continue;
+        };
+        workers.concurrent(io, serveConnection, .{ io, stream, proto, &slots }) catch {
+            stream.close(io);
+            slots.post(io);
+        };
     }
 }
 

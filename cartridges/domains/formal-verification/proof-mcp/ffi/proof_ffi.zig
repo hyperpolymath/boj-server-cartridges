@@ -222,7 +222,7 @@ pub export fn boj_cartridge_name() [*:0]const u8 {
 pub export fn boj_cartridge_version() [*:0]const u8 {
     mutex.lock();
     defer mutex.unlock();
-    return "0.1.0";
+    return "0.2.0";
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -231,16 +231,20 @@ pub export fn boj_cartridge_version() [*:0]const u8 {
 
 pub const shim = @import("cartridge_shim.zig");
 
-/// Dispatch the cartridge.json MCP tools. Grade D Alpha — each arm
-/// returns a stub JSON body shaped to the tool's intended response.
+/// The stateless LPR operation invokes the installed checker. Legacy session
+/// operations below still return their explicitly labelled placeholders.
 pub export fn boj_cartridge_invoke(
     tool_name: [*c]const u8,
     json_args: [*c]const u8,
     out_buf: [*c]u8,
     in_out_len: [*c]usize,
 ) callconv(.c) i32 {
-    _ = json_args;
     if (shim.invokeArgsNull(tool_name, out_buf, in_out_len)) return shim.RC_BAD_ARGS;
+    if (shim.toolIs(tool_name, "proof_check_lpr")) {
+        if (json_args == null) return shim.RC_BAD_ARGS;
+        const outcome = @import("lpr.zig").check(std.mem.sliceTo(json_args, 0));
+        return shim.writeResult(out_buf, in_out_len, outcome.json());
+    }
 
     const body: []const u8 =     if (shim.toolIs(tool_name, "proof_init_session"))
         "{\"result\":{\"status\":\"stub\"}}"

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 const std = @import("std");
-const shim = @import("cartridge_shim");
+const shim = @import("cartridge_shim.zig");
 
 const Request = struct { cnf: []const u8, witness: []const u8 };
 const allocator = std.heap.smp_allocator;

@@ -13,6 +13,7 @@ pub const Outcome = enum {
     rejected,
     invalid_input,
     checker_error,
+    host_error,
 
     pub fn json(self: Outcome) []const u8 {
         return switch (self) {
@@ -20,6 +21,7 @@ pub const Outcome = enum {
             .rejected => "{\"checker\":\"cake_lpr\",\"verdict\":\"rejected\"}",
             .invalid_input => "{\"checker\":\"cake_lpr\",\"verdict\":null,\"error\":\"invalid_input\"}",
             .checker_error => "{\"checker\":\"cake_lpr\",\"verdict\":null,\"error\":\"checker_error\"}",
+            .host_error => "{\"checker\":\"cake_lpr\",\"verdict\":null,\"error\":\"host_error\"}",
         };
     }
 };
@@ -36,12 +38,29 @@ fn isText(bytes: []const u8) bool {
 pub fn check(args: []const u8) Outcome {
     if (args.len > max_request_bytes) return .invalid_input;
     const parsed = std.json.parseFromSlice(Request, allocator, args, .{}) catch |err| {
-        return if (err == error.OutOfMemory) .checker_error else .invalid_input;
+        return if (err == error.OutOfMemory) .host_error else .invalid_input;
     };
     defer parsed.deinit();
     if (!isText(parsed.value.cnf) or !isText(parsed.value.witness)) return .invalid_input;
-    if (@import("builtin").os.tag != .linux) return .checker_error;
-    return run(parsed.value) catch .checker_error;
+    if (@import("builtin").os.tag != .linux) return .host_error;
+    const io = shim.io();
+    const Event = union(enum) { result: Outcome, deadline: std.Io.Cancelable!void };
+    var events: [2]Event = undefined;
+    var select = std.Io.Select(Event).init(io, &events);
+    defer select.cancelDiscard();
+    select.concurrent(.deadline, std.Io.sleep, .{ io, .fromSeconds(5), .awake }) catch return .host_error;
+    select.concurrent(.result, runObserved, .{parsed.value}) catch return .host_error;
+    return switch (select.await() catch return .host_error) {
+        .result => |outcome| outcome,
+        .deadline => .checker_error,
+    };
+}
+
+fn runObserved(request: Request) Outcome {
+    return run(request) catch |err| switch (err) {
+        error.StreamTooLong => .checker_error,
+        else => .host_error,
+    };
 }
 
 fn run(request: Request) !Outcome {
@@ -67,19 +86,44 @@ fn run(request: Request) !Outcome {
         .environ_map = &environment,
         .stdout_limit = .limited(4096),
         .stderr_limit = .limited(4096),
-        .timeout = .{ .deadline = .fromNow(io, .{ .clock = .awake, .raw = .fromSeconds(5) }) },
     });
     defer allocator.free(completed.stdout);
     defer allocator.free(completed.stderr);
-    return classify(completed);
+    return classify(completed.term, completed.stdout, completed.stderr);
 }
 
-fn classify(result: std.process.RunResult) Outcome {
-    if (result.term != .exited or result.term.exited != 0) return .checker_error;
-    if (result.stderr.len == 0 and std.mem.eql(u8, result.stdout, "s VERIFIED UNSAT\n")) return .verified;
-    if (result.stdout.len != 0) return .checker_error;
-    if (std.mem.eql(u8, result.stderr, "c empty clause not derived at end of proof\n") or
-        std.mem.startsWith(u8, result.stderr, "c Checking failed at line: ")) return .rejected;
-    if (std.mem.startsWith(u8, result.stderr, "c DIMACS parse failed at line: ")) return .invalid_input;
+fn classify(term: std.process.Child.Term, stdout: []const u8, stderr: []const u8) Outcome {
+    if (term != .exited or term.exited != 0) return .checker_error;
+    if (stderr.len == 0 and std.mem.eql(u8, stdout, "s VERIFIED UNSAT\n")) return .verified;
+    if (stdout.len != 0) return .checker_error;
+    if (std.mem.eql(u8, stderr, "c empty clause not derived at end of proof\n") or
+        std.mem.startsWith(u8, stderr, "c Checking failed at line: ")) return .rejected;
+    if (std.mem.startsWith(u8, stderr, "c DIMACS parse failed at line: ")) return .invalid_input;
     return .checker_error;
+}
+
+test "checker transcript classification" {
+    const expect = std.testing.expectEqual;
+    const ok: std.process.Child.Term = .{ .exited = 0 };
+    const marker = "s VERIFIED UNSAT\n";
+    try expect(Outcome.verified, classify(ok, marker, ""));
+    try expect(Outcome.checker_error, classify(ok, marker, "warning\n"));
+    try expect(Outcome.checker_error, classify(ok, "s VERIFIED UNSAT", ""));
+    try expect(Outcome.checker_error, classify(ok, marker ++ marker, ""));
+    try expect(Outcome.checker_error, classify(.{ .exited = 1 }, marker, ""));
+    if (@import("builtin").os.tag == .linux)
+        try expect(Outcome.checker_error, classify(.{ .signal = .TERM }, marker, ""));
+    try expect(Outcome.checker_error, classify(ok, "", ""));
+    try expect(Outcome.rejected, classify(ok, "", "c empty clause not derived at end of proof\n"));
+    try expect(Outcome.rejected, classify(ok, "", "c Checking failed at line: 2\n"));
+    try expect(Outcome.invalid_input, classify(ok, "", "c DIMACS parse failed at line: 1\n"));
+    try expect(Outcome.checker_error, classify(ok, "", "unknown\n"));
+}
+
+test "inline checker files are bounded ASCII text" {
+    try std.testing.expect(isText("x" ** max_file_bytes));
+    try std.testing.expect(!isText("x" ** (max_file_bytes + 1)));
+    try std.testing.expect(isText("\t\r\n ~"));
+    try std.testing.expect(!isText("a\x00b"));
+    try std.testing.expect(!isText("\x80"));
 }

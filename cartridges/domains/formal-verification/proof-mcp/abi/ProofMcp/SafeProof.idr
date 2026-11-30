@@ -230,9 +230,10 @@ proof_tool_requires_session 8 = 0  -- ToolCheckLpr
 proof_tool_requires_session _ = 1  -- All others require session
 
 ||| Observations of the external checker as classified by the Zig FFI.
-||| A clean UNSAT line requires normal exit zero and empty stderr.
+||| CleanUnsatLine requires normal exit zero, exactly "s VERIFIED UNSAT\n"
+||| on stdout and empty stderr.
 public export
-data LprObservation = CleanUnsatLine | WitnessFailure | InvalidInput | CheckerFailure
+data LprObservation = CleanUnsatLine | WitnessFailure | InvalidInput | CheckerFailure | HostFailure
 
 public export
 lprVerdict : LprObservation -> Maybe Bool
@@ -240,10 +241,14 @@ lprVerdict CleanUnsatLine = Just True
 lprVerdict WitnessFailure = Just False
 lprVerdict InvalidInput   = Nothing
 lprVerdict CheckerFailure = Nothing
+lprVerdict HostFailure    = Nothing
 
+||| This implication covers the observation model. Constructing an observation
+||| from process output is a separate responsibility of the Zig wrapper.
 public export
 acceptedOnlyOnCleanUnsat : (o : LprObservation) -> lprVerdict o = Just True -> o = CleanUnsatLine
 acceptedOnlyOnCleanUnsat CleanUnsatLine Refl = Refl
 acceptedOnlyOnCleanUnsat WitnessFailure Refl impossible
 acceptedOnlyOnCleanUnsat InvalidInput Refl impossible
 acceptedOnlyOnCleanUnsat CheckerFailure Refl impossible
+acceptedOnlyOnCleanUnsat HostFailure Refl impossible

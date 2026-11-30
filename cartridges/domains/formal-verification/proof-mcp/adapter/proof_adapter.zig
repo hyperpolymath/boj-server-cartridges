@@ -111,8 +111,6 @@ const CONN_BUF_LEN: usize = 16 * 1024;
 const HDR_BUF_LEN: usize = 1024;
 
 fn handleConnection(io: std.Io, stream: std.Io.net.Stream, proto: AdapterProto) void {
-    defer stream.close(io);
-
     var in_buf: [CONN_BUF_LEN]u8 = undefined;
     var stream_reader = stream.reader(io, &in_buf);
     var hdr_buf: [HDR_BUF_LEN]u8 = undefined;
@@ -149,6 +147,18 @@ fn handleConnection(io: std.Io, stream: std.Io.net.Stream, proto: AdapterProto) 
     }) catch return;
 }
 
+fn serveConnection(io: std.Io, stream: std.Io.net.Stream, proto: AdapterProto, slots: *std.Io.Semaphore) void {
+    defer slots.post(io);
+    defer stream.close(io);
+    const Event = union(enum) { response: void, deadline: std.Io.Cancelable!void };
+    var events: [2]Event = undefined;
+    var select = std.Io.Select(Event).init(io, &events);
+    defer select.cancelDiscard();
+    select.concurrent(.deadline, std.Io.sleep, .{ io, .fromSeconds(10), .awake }) catch return;
+    select.concurrent(.response, handleConnection, .{ io, stream, proto }) catch return;
+    _ = select.await() catch return;
+}
+
 // Loopback-only by construction: cartridge adapters are internal and sit
 // behind the http-capability-gateway (ADR-0004). Never bind a routable
 // interface.
@@ -156,9 +166,20 @@ fn listenLoop(io: std.Io, port: u16, proto: AdapterProto) void {
     const addr: std.Io.net.IpAddress = .{ .ip4 = .{ .bytes = .{ 127, 0, 0, 1 }, .port = port } };
     var server = addr.listen(io, .{ .reuse_address = true }) catch return;
     defer server.deinit(io);
+    var slots: std.Io.Semaphore = .{ .permits = 4 };
+    var workers: std.Io.Group = .init;
+    defer workers.cancel(io);
     while (true) {
-        const stream = server.accept(io) catch continue;
-        handleConnection(io, stream, proto);
+        slots.wait(io) catch return;
+        const stream = server.accept(io) catch |err| {
+            slots.post(io);
+            if (err == error.Canceled) return;
+            continue;
+        };
+        workers.concurrent(io, serveConnection, .{ io, stream, proto, &slots }) catch {
+            stream.close(io);
+            slots.post(io);
+        };
     }
 }
 

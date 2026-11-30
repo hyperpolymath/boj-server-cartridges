@@ -29,6 +29,25 @@ adapter_url=http://127.0.0.1:9121
 curl -fsS --retry-connrefused --retry 25 --retry-delay 1 "$host_url/health" |
     jq -e '.status=="ok" and .cartridges_loaded==1'
 curl -fsS --retry-connrefused --retry 10 --retry-delay 1 "$adapter_url/health" >/dev/null
+# An ordinary health request can finish while another client is still writing
+# its headers. The listener must also release that connection at its deadline.
+node --input-type=module <<'JS'
+import {connect} from 'node:net';
+import {once} from 'node:events';
+const idle = connect(9121, '127.0.0.1');
+const deadline = setTimeout(() => { throw Error('idle connection remained open'); }, 15000);
+try {
+    await once(idle, 'connect');
+    const closed = once(idle, 'close');
+    idle.write('GET /health HTTP/1.1\r\n');
+    const reply = await fetch('http://127.0.0.1:9121/health', {signal: AbortSignal.timeout(3000)});
+    if (!reply.ok || (await reply.json()).state !== 'ready') throw Error('concurrent health failed');
+    await closed;
+} finally {
+    clearTimeout(deadline);
+    idle.destroy();
+}
+JS
 
 cp "$upstream/example.cnf" "$out/formula.cnf"
 cp "$upstream/example.lpr" "$out/valid.lpr"
@@ -47,6 +66,10 @@ post_host() {
 checker=/usr/local/libexec/boj/cake_lpr
 test ! -e "$checker"
 post_host "$out/valid.args.json" | tee "$out/unavailable.json" |
+    jq -e '.verdict==null and .error=="host_error"'
+# A process that starts and exits unsuccessfully has a different public error.
+sudo install -D -m 0755 /usr/bin/false "$checker"
+post_host "$out/valid.args.json" | tee "$out/broken.json" |
     jq -e '.verdict==null and .error=="checker_error"'
 (cd "$upstream" && sha256sum -c cake_lpr.sha256 && make)
 sudo install -D -m 0755 "$upstream/cake_lpr" "$checker"
@@ -81,6 +104,12 @@ test ! -s "$out/altered.stdout"
 printf 'c empty clause not derived at end of proof\n' | cmp - "$out/altered.stderr"
 jq -n '{cnf:"p cnf 1 1\n1 0\n",witness:"",extra:true}' > "$out/malformed.args.json"
 post_host "$out/malformed.args.json" | tee "$out/malformed.json" | jq -e '.verdict==null and .error=="invalid_input"'
+for observation in valid altered malformed broken unavailable; do
+    file="$out/$observation.json"
+    case "$observation" in valid|altered) file="$out/$observation.host.json" ;; esac
+    jq -er --arg name "$observation" 'select(has("verdict")) | [$name, (.verdict | tostring)] | @tsv' "$file"
+done > "$out/actual-verdicts.tsv"
+diff -u "$cart/tests/verdicts.tsv" "$out/actual-verdicts.tsv"
 git rev-parse HEAD > "$out/registry.commit"
 git -C "$host" rev-parse HEAD > "$out/host.commit"
 git -C "$upstream" rev-parse HEAD > "$out/checker.commit"

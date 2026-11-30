@@ -24,7 +24,7 @@
   "tools": [
     {
       "name": "proof_check_lpr",
-      "description": "Check an inline DIMACS formula and text LPR witness using the installed CakeML checker. Returns verified or rejected, or a null verdict and an error.",
+      "description": "Check an inline DIMACS formula and text LPR witness using the installed CakeML checker. Returns verified or rejected. Invalid input, host failures and checker failures return a null verdict with invalid_input, host_error or checker_error.",
       "inputSchema": {
         "type": "object",
         "additionalProperties": false,

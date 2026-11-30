@@ -49,16 +49,19 @@ fn encodeBase64(
     else
         "{}";
 
-    if (std.json.parseFromSlice(std.json.Value, allocator, args_str, .{})) |parsed| {
-        defer parsed.deinit();
-        if (parsed.value == .object) {
-            if (parsed.value.object.get("text")) |val| {
+    // Keep decoded (escaped) strings owned by Parsed alive until encoding
+    // finishes; text can point into that allocation rather than args_str.
+    const parsed = std.json.parseFromSlice(std.json.Value, allocator, args_str, .{}) catch null;
+    defer if (parsed) |value| value.deinit();
+    if (parsed) |value| {
+        if (value.value == .object) {
+            if (value.value.object.get("text")) |val| {
                 if (val == .string) {
                     text = val.string;
                 }
             }
         }
-    } else |_| {
+    } else {
         // Silently ignore parse errors — default to empty string.
     }
 
@@ -172,4 +175,12 @@ test "init and deinit are no-ops" {
 test "name and version" {
     try std.testing.expectEqualStrings("textkit-mcp", std.mem.span(boj_cartridge_name()));
     try std.testing.expectEqualStrings("0.1.0", std.mem.span(boj_cartridge_version()));
+}
+
+test "escaped JSON text remains alive until base64 encoding completes" {
+    var buf: [4096]u8 = undefined;
+    var len: usize = buf.len;
+    const rc = boj_cartridge_invoke("encode_base64", "{\"text\":\"line\\n\\\"\\u03bb\"}", &buf, &len);
+    try std.testing.expectEqual(@as(i32, 0), rc);
+    try std.testing.expectEqualStrings("{\"base64\":\"bGluZQoizrs=\"}", buf[0..len]);
 }

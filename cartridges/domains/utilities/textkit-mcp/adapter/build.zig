@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // Copyright (c) 2026 Jonathan D.A. Jewell (hyperpolymath) <j.d.a.jewell@open.ac.uk>
 //
-// gossamer-mcp/adapter/build.zig
+// textkit-mcp/adapter/build.zig
 
 const std = @import("std");
 
@@ -10,7 +10,7 @@ pub fn build(b: *std.Build) void {
     const optimize = b.standardOptimizeOption(.{});
 
     const ffi_mod = b.createModule(.{
-        .root_source_file = b.path("../ffi/gossamer_ffi.zig"),
+        .root_source_file = b.path("../ffi/textkit_ffi.zig"),
         .target = target,
         .optimize = optimize,
     });
@@ -19,14 +19,17 @@ pub fn build(b: *std.Build) void {
     ffi_mod.link_libc = true;
 
     const adapter_mod = b.createModule(.{
-        .root_source_file = b.path("gossamer_adapter.zig"),
+        .root_source_file = b.path("textkit_adapter.zig"),
         .target = target,
         .optimize = optimize,
     });
-    adapter_mod.addImport("gossamer_ffi", ffi_mod);
+    adapter_mod.addImport("textkit_ffi", ffi_mod);
+    adapter_mod.addAnonymousImport("cartridge_manifest", .{
+        .root_source_file = b.path("../cartridge.json"),
+    });
 
     const adapter = b.addExecutable(.{
-        .name = "gossamer_adapter",
+        .name = "textkit_adapter",
         .root_module = adapter_mod,
     });
     b.installArtifact(adapter);

@@ -1,13 +1,89 @@
 // SPDX-License-Identifier: CC-BY-SA-4.0
 // Copyright (c) 2026 Jonathan D.A. Jewell (hyperpolymath) <j.d.a.jewell@open.ac.uk>
-= gossamer-mcp / adapter — protocol bridge
+= textkit-mcp / adapter — internal protocol bridge
 :orientation: shallow
 
 == Purpose
 
-Exposes this cartridge's FFI over the wire protocols declared in
-`cartridge.json`. Dispatches tool invocations to the C-ABI exports at
-`../ffi/` and formats responses per protocol.
+Runs one loopback listener at `127.0.0.1:9109`, behind the
+http-capability-gateway (ADR-0004). Every tool request passes the internal
+transaction gate and calls the real `../ffi/textkit_ffi.zig` ADR-0006
+dispatcher. The only tool in `../cartridge.json` is `encode_base64`.
+Its `text` argument is optional: missing text encodes the empty string.
+
+The manifest's MCP interface is provided by the BoJ host. This standalone
+adapter provides REST and limited SSE, GraphQL and gRPC compatibility
+routes; it is not an MCP server, a GraphQL engine or a protobuf/HTTP2 gRPC
+server. It does not advertise additional cartridge protocols.
+
+== Build and run
+
+[source,shell]
+----
+cd cartridges/domains/utilities/textkit-mcp/adapter
+zig build -j1
+zig build test -j1
+./zig-out/bin/textkit_adapter
+----
+
+Use Zig 0.16.0. The build embeds the real Textkit FFI and links libc; no
+separate shared library, credentials or backend service is needed.
+
+[source,shell]
+----
+curl -sS http://127.0.0.1:9109/tools/encode_base64 \
+  -H 'Content-Type: application/json' -d '{"text":"hello world"}'
+# {"base64":"aGVsbG8gd29ybGQ="}
+----
+
+== Wire formats
+
+All invocation routes require `POST`. `GET` or `HEAD` on `/health` and
+`/status` report `textkit-mcp` ready. Successful invocation JSON is copied
+unchanged from the FFI; it has no synthetic success/message wrapper.
+
+[cols="2,4"]
+|===
+| Route | Request body
+| `/tools/encode_base64`
+| Direct arguments: `{"text":"hello world"}`. Empty body defaults to `{}`.
+| `/invoke?tool=encode_base64`
+| Direct arguments. The only supported query parameter is literal `tool`.
+| `/invoke`
+| `{"tool":"encode_base64","args":{"text":"hello world"}}`.
+  The flat form `{"tool":"encode_base64","text":"hello world"}` also works.
+| `/sse` or `/sse?tool=encode_base64`
+| Same requests as `/invoke`. One `result` (or `error`) event carries the
+  unchanged JSON, followed by `done`; this is a finite response stream.
+| `/graphql`
+| `{"query":"mutation { encode_base64 }","variables":{"text":"hello world"}}`.
+  Only one unaliased field is accepted, with optional `query` or `mutation`.
+  Variables are direct tool arguments; omitted variables mean `{}`.
+  Response is raw FFI JSON, without a GraphQL `data` envelope.
+| `/grpc/Textkit/encode_base64`
+| Direct JSON arguments over HTTP/1.1, returning raw JSON. No protobuf,
+  gRPC framing or gRPC status trailers are implemented.
+|===
+
+Unknown tools return HTTP 404 with `{"error":"unknown-tool"}`; invalid
+routing envelopes return 400, unsupported methods 405, and request bodies
+over 16 KiB return 413. Compressed request bodies return 415; truncated or
+ambiguous framing returns 400. Unframed requests have an empty body. The
+adapter maps FFI errors to HTTP errors instead
+of reporting a successful placeholder. Direct argument routes preserve
+the FFI's existing handling of malformed/missing/non-string text as empty;
+this adapter does not redefine the cartridge's argument contract.
+
+== Compatibility correction
+
+The previous `gossamer_adapter` binary linked `gossamer_ffi.zig`, ignored
+arguments and returned placeholder strings for unrelated Gossamer tools.
+It could not invoke the manifest's Textkit tool. It is replaced by
+`textkit_adapter`; Gossamer tool names now return 404. The existing REST
+port 9109 and `/tools/<tool>`, `/health`, `/status` paths remain. The stale
+separate Gossamer listeners on 9110 and 9111 are removed; use the explicit
+compatibility routes above on 9109, following the repository's canonical
+single-listener design.
 
 == Files
 
@@ -16,7 +92,7 @@ Exposes this cartridge's FFI over the wire protocols declared in
 | File | Role
 
 | `build.zig`  | Zig build graph — depends on the sibling `ffi` target.
-| `gossamer_adapter.zig` | Protocol dispatch (121 lines). Tool catalogue matches `cartridge.json`.
+| `textkit_adapter.zig` | Bounded HTTP parsing and protocol routing into the real FFI.
 |===
 
 == Invariants
@@ -29,10 +105,13 @@ Exposes this cartridge's FFI over the wire protocols declared in
 
 == Test/proof surface
 
-No inline tests at the adapter layer — protocol routing is exercised by the
-trunk seam tests at `ffi/zig/src/seams.zig`.
+`zig build test` exercises actual base64 output, missing text, all four
+compatibility routes, unknown tools, malformed envelopes, the transaction
+gate, chunked HTTP framing and body limits. The FFI suite includes escaped
+JSON string ownership coverage. Typecheck the existing Idris2 contract
+with `idris2 --typecheck textkit-mcp.ipkg` in `../abi`.
 
 == Read-first
 
-. `gossamer_adapter.zig` — dispatch function and per-protocol routers.
+. `textkit_adapter.zig` — request parsing, transaction gate and dispatch.
 . `../cartridge.json` — the tool manifest the dispatcher mirrors.

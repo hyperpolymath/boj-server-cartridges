@@ -53,7 +53,9 @@ an invalid request gives +invalid_input+. The Zig listener accepts the same argu
 
 The wrapper requires a normal exit and the exact upstream UNSAT success line
 on stdout with empty stderr. It gives each child private files, an empty
-environment, fixed arguments and bounded resources. The Idris2 contract covers
+environment, fixed arguments and bounded resources. The Linux host uses
+process descriptors (Linux 5.3+) to enforce the checker deadline through exit.
+The Idris2 contract covers
 the observation-to-verdict mapping. CI evaluates all five model cases and
 compares them and the corresponding public wire responses to the same table.
 The wrapper, host runtime, installed executable and

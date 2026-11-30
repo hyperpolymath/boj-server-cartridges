@@ -43,22 +43,8 @@ pub fn check(args: []const u8) Outcome {
     defer parsed.deinit();
     if (!isText(parsed.value.cnf) or !isText(parsed.value.witness)) return .invalid_input;
     if (@import("builtin").os.tag != .linux) return .host_error;
-    const io = shim.io();
-    const Event = union(enum) { result: Outcome, deadline: std.Io.Cancelable!void };
-    var events: [2]Event = undefined;
-    var select = std.Io.Select(Event).init(io, &events);
-    defer select.cancelDiscard();
-    select.concurrent(.deadline, std.Io.sleep, .{ io, .fromSeconds(5), .awake }) catch return .host_error;
-    select.concurrent(.result, runObserved, .{parsed.value}) catch return .host_error;
-    return switch (select.await() catch return .host_error) {
-        .result => |outcome| outcome,
-        .deadline => .checker_error,
-    };
-}
-
-fn runObserved(request: Request) Outcome {
-    return run(request) catch |err| switch (err) {
-        error.StreamTooLong => .checker_error,
+    return run(parsed.value) catch |err| switch (err) {
+        error.Timeout => .checker_error,
         else => .host_error,
     };
 }
@@ -80,16 +66,55 @@ fn run(request: Request) !Outcome {
 
     var environment = std.process.Environ.Map.init(allocator);
     defer environment.deinit();
-    const completed = try std.process.run(allocator, io, .{
+    const deadline: std.Io.Clock.Timestamp = .fromNow(io, .{ .clock = .awake, .raw = .fromSeconds(5) });
+    var child = try std.process.spawn(io, .{
         .argv = &.{ executable, "--CML_HEAP_SIZE=32", "--CML_STACK_SIZE=8", "formula.cnf", "witness.lpr" },
         .cwd = .{ .dir = dir },
         .environ_map = &environment,
-        .stdout_limit = .limited(4096),
-        .stderr_limit = .limited(4096),
+        .stdin = .ignore,
+        .stdout = .pipe,
+        .stderr = .pipe,
     });
-    defer allocator.free(completed.stdout);
-    defer allocator.free(completed.stderr);
-    return classify(completed.term, completed.stdout, completed.stderr);
+    defer child.kill(io);
+    var storage_for_pipes: std.Io.File.MultiReader.Buffer(2) = undefined;
+    var pipes: std.Io.File.MultiReader = undefined;
+    pipes.init(allocator, io, storage_for_pipes.toStreams(), &.{ child.stdout.?, child.stderr.? });
+    defer pipes.deinit();
+    const stdout = pipes.reader(0);
+    const stderr = pipes.reader(1);
+    while (pipes.fill(1024, .{ .deadline = deadline })) |_| {
+        if (stdout.buffered().len > 4096 or stderr.buffered().len > 4096) return .checker_error;
+    } else |err| switch (err) {
+        error.EndOfStream => {},
+        else => return err,
+    }
+    try pipes.checkAnyError();
+    // EOF on the pipes can precede process exit. Wait for the Linux process
+    // descriptor to become readable under the same absolute deadline.
+    try awaitExit(io, child.id.?, deadline);
+    return classify(try child.wait(io), stdout.buffered(), stderr.buffered());
+}
+
+fn awaitExit(io: std.Io, pid: std.process.Child.Id, deadline: std.Io.Clock.Timestamp) !void {
+    const linux = std.os.linux;
+    const fd = linux.pidfd_open(pid, 0);
+    if (linux.errno(fd) != .SUCCESS) return error.ProcessMonitorUnavailable;
+    defer _ = linux.close(@intCast(fd));
+    var fds = [_]linux.pollfd{.{ .fd = @intCast(fd), .events = linux.POLL.IN, .revents = 0 }};
+    while (true) {
+        const remaining = deadline.durationFromNow(io).raw.toMilliseconds();
+        if (remaining <= 0) return error.Timeout;
+        const rc = linux.poll(&fds, 1, @intCast(remaining));
+        switch (linux.errno(rc)) {
+            .INTR => continue,
+            .SUCCESS => {
+                if (rc == 0) return error.Timeout;
+                if (fds[0].revents & linux.POLL.IN != 0) return;
+                return error.ProcessMonitorUnavailable;
+            },
+            else => return error.ProcessMonitorUnavailable,
+        }
+    }
 }
 
 fn classify(term: std.process.Child.Term, stdout: []const u8, stderr: []const u8) Outcome {

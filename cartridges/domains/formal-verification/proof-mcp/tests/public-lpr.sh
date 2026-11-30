@@ -71,6 +71,11 @@ post_host "$out/valid.args.json" | tee "$out/unavailable.json" |
 sudo install -D -m 0755 /usr/bin/false "$checker"
 post_host "$out/valid.args.json" | tee "$out/broken.json" |
     jq -e '.verdict==null and .error=="checker_error"'
+# Exercise the deadline after both checker output streams have closed.
+printf '%s\n' '#!/bin/sh' 'exec 1>&- 2>&-' 'exec /bin/sleep 30' > "$RUNNER_TEMP/checker-sleep"
+sudo install -m 0755 "$RUNNER_TEMP/checker-sleep" "$checker"
+post_host "$out/valid.args.json" | tee "$out/timeout.json" |
+    jq -e '.verdict==null and .error=="checker_error"'
 (cd "$upstream" && sha256sum -c cake_lpr.sha256 && make)
 sudo install -D -m 0755 "$upstream/cake_lpr" "$checker"
 sha256sum "$checker" "$out/formula.cnf" "$out/valid.lpr" "$out/altered.lpr" > "$out/sha256.txt"

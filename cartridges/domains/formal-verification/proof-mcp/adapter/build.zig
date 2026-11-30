@@ -21,6 +21,11 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
     adapter_mod.addImport("proof_ffi", ffi_mod);
+    ffi_mod.addImport("cartridge_shim", b.createModule(.{
+        .root_source_file = b.path("../ffi/cartridge_shim.zig"),
+        .target = target,
+        .optimize = optimize,
+    }));
 
     const adapter = b.addExecutable(.{
         .name = "proof_adapter",
